@@ -2,17 +2,47 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <unistd.h>
+#include <fcntl.h>
 #include "sim.h"
+
+// Простая функция вывода через write()
+void my_print(const char *fmt, ...) {
+    char buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (len > 0) {
+        if ((size_t) len >= sizeof(buf)) {
+            len = sizeof(buf) - 1; // Защита от выхода за границы буфера
+        }
+        write(STDOUT_FILENO, buf, len);
+    }
+}
 
 // Генерация препятствий
 void generate_obstacles(World *w) {
     int placed = 0, guard = 0;
+    unsigned *rng = &w->rng_state[MAX_WORKERS]; // генератор координатора
     while (placed < w->cfg.num_obstacles && guard < 1000) {
-        int x = rand() % FIELD_W;
-        int y = rand() % FIELD_H;
+        int x = rng_range(rng, FIELD_W);
+        int y = rng_range(rng, FIELD_H);
         guard++;
-        if (y == 3 || (x == 1 && y == 5)) {
-            continue; // линия танков и орудие
+        // Нельзя занимать стартовые клетки танков и орудий
+        int busy = 0;
+        for (int i = 0; i < w->n_tanks; i++) {
+            if (w->tanks[i].x == x && w->tanks[i].y == y) {
+                busy = 1;
+            }
+        }
+        for (int i = 0; i < w->n_guns; i++) {
+            if (w->guns[i].x == x && w->guns[i].y == y) {
+                busy = 1;
+            }
+        }
+        if (busy) {
+            continue;
         }
         if (w->field[y][x] == CELL_EMPTY) {
             w->field[y][x] = CELL_OBSTACLE;
@@ -22,59 +52,67 @@ void generate_obstacles(World *w) {
 }
 
 // Инициализация мира
-void world_init(World *w) {
-    // Очищаем поле от мусора в памяти
-    memset(w->field, CELL_EMPTY, sizeof(w->field));
-
-    // Настройки по умолчанию
-    w->cfg.max_ticks = 10;
-    w->cfg.tick_delay_ms = 500;
-    w->cfg.tank_hp = 3;
-    w->cfg.gun_ammo = 10;
-
+void world_init(World *w, const Config *cfg) {
+    memset(w, 0, sizeof(*w));
+    w->cfg = *cfg;
     w->tick = 0;
-    w->n_tanks = 3;
-    w->n_guns = 1;
+    w->tick_id = 0;
+    w->running = 1;
+    w->n_tanks = cfg->n_tanks;
+    w->n_guns = cfg->n_guns;
+    w->n_workers = cfg->n_tanks + cfg->n_guns;
+    w->registered = 0;
 
-    // Расставляем препятствия
-    w->cfg.num_obstacles = 15;
-    generate_obstacles(w);
+    // Каждому участнику свой поток случайных чисел от общего зерна
+    for (int i = 0; i <= MAX_WORKERS; i++) {
+        w->rng_state[i] = cfg->seed + (unsigned) (i * 7919);
+    }
 
-    // Создаем танки
+    // Создаем танки: позиция из конфига, если задана, иначе верхняя полоса
     for (int i = 0; i < w->n_tanks; i++) {
         w->tanks[i].id = i + 1;
-        w->tanks[i].x = 5 + i * 4;
-        w->tanks[i].y = 3;
-        w->tanks[i].hp = w->cfg.tank_hp;
-        w->tanks[i].hp_max = w->cfg.tank_hp;
+        if (i < cfg->n_tank_pos) {
+            w->tanks[i].x = cfg->tank_x[i];
+            w->tanks[i].y = cfg->tank_y[i];
+        } else {
+            w->tanks[i].x = (3 + i * 5) % FIELD_W;
+            w->tanks[i].y = 1 + (i % 3);
+        }
+        w->tanks[i].hp = cfg->tank_hp;
+        w->tanks[i].hp_max = cfg->tank_hp;
         w->tanks[i].alive = 1;
         w->tanks[i].dx = 1;
         w->tanks[i].dy = 0;
     }
 
-    // Создаем орудие
-    w->guns[0].id = 1;
-    w->guns[0].x = 1;
-    w->guns[0].y = 5;
-    w->guns[0].ammo = w->cfg.gun_ammo;
-    w->guns[0].target_id = -1;
-    w->guns[0].ready_tick = 0;
-    w->guns[0].obs_range = 8;
-    w->guns[0].flight_ticks = 2;
-    w->guns[0].dmg_direct = 2;
-    w->guns[0].dmg_splash = 1;
+    // Создаем орудия: позиция из конфига, если задана, иначе нижние углы
+    for (int i = 0; i < w->n_guns; i++) {
+        Gun *g = &w->guns[i];
+        g->id = i + 1;
+        if (i < cfg->n_gun_pos) {
+            g->x = cfg->gun_x[i];
+            g->y = cfg->gun_y[i];
+        } else {
+            g->x = (i == 0) ? 1 : FIELD_W - 2;
+            g->y = FIELD_H - 2;
+        }
+        g->ammo = cfg->gun_ammo;
+        g->obs_range = cfg->obs_range;
+        g->dmg_direct = cfg->dmg_direct;
+        g->dmg_splash = cfg->dmg_splash;
+        g->flight_ticks = cfg->flight_ticks;
+        g->reload_ticks = cfg->reload_ticks;
+        g->spread = cfg->spread;
+        g->blast_radius = cfg->blast_radius;
+        g->aim = cfg->aim;
+        g->target_id = -1;
+        g->ready_tick = 0;
+        g->last_seen_x = -1;
+        g->last_seen_y = -1;
+    }
 
-    // Очищаем снаряды
-    memset(w->shells, 0, sizeof(w->shells));
-
-    // Очищаем статистику
-    memset(&w->stats, 0, sizeof(w->stats));
-
-    // Инициализация синхропримитивов для многопоточности
-    pthread_mutex_init(&w->world_mutex, NULL);
-    pthread_cond_init(&w->tick_cond, NULL); // Раньше её забыли инициализировать
-    sem_init(&w->done_sem, 0, 0);
-    w->tick_id = 0;
+    // Расставляем препятствия последними, чтобы не накрыть сущности
+    generate_obstacles(w);
 }
 
 void add_event(World *w, const char *fmt, ...) {
@@ -88,148 +126,166 @@ void add_event(World *w, const char *fmt, ...) {
     w->n_events++;
 }
 
-// Обновление танков, в потоках
-void *tank_thread_func(void *arg) {
-    Tank *t = (Tank *) arg;
-    int dx[4] = {1, -1, 0, 0};
-    int dy[4] = {0, 0, 1, -1};
-
-    int last_tick = 0; // Номер такта, который этот поток уже отработал
-
-    while (1) {
-        pthread_mutex_lock(&world.world_mutex);
-
-        // Ждём именно НОВЫЙ номер такта. Флага "можно действовать" мало:
-        // поток, отработав, тут же видел его снова взведённым и ходил
-        // по несколько раз за такт.
-        while (world.tick_id == last_tick && keep_running) {
-            pthread_cond_wait(&world.tick_cond, &world.world_mutex);
-        }
-
-        // Если программа завершается, выходим из потока
-        if (!keep_running) {
-            pthread_mutex_unlock(&world.world_mutex);
-            break;
-        }
-        last_tick = world.tick_id;
-
-        // --- Логика движения (ровно 1 раз за такт) ---
-        if (t->alive) {
-            if (rand() % 100 < 20) {
-                int dir = rand() % 4;
-                t->dx = dx[dir];
-                t->dy = dy[dir];
-            }
-            int nx = t->x + t->dx;
-            int ny = t->y + t->dy;
-
-            if (nx >= 0 && nx < FIELD_W && ny >= 0 && ny < FIELD_H && world.field[ny][nx] != CELL_OBSTACLE &&
-                world.field[ny][nx] != CELL_WRECK) {
-                add_event(&world, "Танк %d: (%d,%d) -> (%d,%d)", t->id, t->x, t->y, nx, ny);
-                t->x = nx;
-                t->y = ny;
-            } else {
-                int dir = rand() % 4;
-                t->dx = dx[dir];
-                t->dy = dy[dir];
-                add_event(&world, "Танк %d: упёрся в границу/препятствие, меняет курс", t->id);
-            }
-        }
-
-        // Сообщаем главному потоку, что мы закончили действие на этом такте
-        pthread_mutex_unlock(&world.world_mutex);
-        sem_post(&world.done_sem);
-    }
-    return NULL;
+// Линейный генератор вместо rand() потому, что rand() хранит состояние в libc
+unsigned rng_next(unsigned *state) {
+    *state = (*state) * 1103515245u + 12345u;
+    return (*state >> 16) & 0x7FFFu; // Младшие биты у LCG плохие, берём старшие
 }
 
-// Обновление орудий, в потоках
-void *gun_thread_func(void *arg) {
-    Gun *g = (Gun *) arg;
+int rng_range(unsigned *state, int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return (int) (rng_next(state) % (unsigned) n);
+}
 
-    int last_tick = 0;
-
-    while (1) {
-        pthread_mutex_lock(&world.world_mutex);
-
-        // Орудие ждёт новый такт той же условной переменной, что и танки.
-        // Раньше оно висело на семафоре, который никто не открывал,
-        // поэтому орудия вообще ни разу не стреляли.
-        while (world.tick_id == last_tick && keep_running) {
-            pthread_cond_wait(&world.tick_cond, &world.world_mutex);
+// Свободна ли клетка для танка: границы, препятствия, обломки,
+// другие живые танки и орудия
+static int cell_free(const World *w, int self, int x, int y) {
+    if (x < 0 || x >= FIELD_W || y < 0 || y >= FIELD_H) {
+        return 0;
+    }
+    if (w->field[y][x] != CELL_EMPTY) {
+        return 0;
+    }
+    for (int i = 0; i < w->n_tanks; i++) {
+        if (i != self && w->tanks[i].alive && w->tanks[i].x == x && w->tanks[i].y == y) {
+            return 0; // Два танка не могут занимать одну клетку
         }
-
-        if (!keep_running) {
-            pthread_mutex_unlock(&world.world_mutex);
-            break;
+    }
+    for (int i = 0; i < w->n_guns; i++) {
+        if (w->guns[i].x == x && w->guns[i].y == y) {
+            return 0;
         }
-        last_tick = world.tick_id;
+    }
+    return 1;
+}
 
-        if (g->ammo <= 0 || world.tick < g->ready_tick) {
-            pthread_mutex_unlock(&world.world_mutex);
-            sem_post(&world.done_sem); // Отчитаться обязаны в любом случае
-            continue;
-        }
+// Одно действие одного танка за такт. Мьютекс берёт вызывающий worker_loop
+void tank_step(World *w, int idx, int slot) {
+    static const int dx4[4] = {1, -1, 0, 0};
+    static const int dy4[4] = {0, 0, 1, -1};
+    Tank *t = &w->tanks[idx];
+    unsigned *rng = &w->rng_state[slot];
 
-        // Ищем ближайшего живого танка
-        int best_id = -1, best_dist = 999999;
-        for (int j = 0; j < world.n_tanks; j++) {
-            Tank *t = &world.tanks[j];
-            if (!t->alive) {
-                continue;
-            }
-            int dist = abs(t->x - g->x) + abs(t->y - g->y);
-            if (dist < best_dist && dist <= g->obs_range) {
-                best_dist = dist;
-                best_id = t->id;
-            }
-        }
-
-        if (best_id < 0) {
-            if (g->target_id != -1) {
-                add_event(&world, "Орудие %d: цель потеряна", g->id);
-            }
-            g->target_id = -1;
-            pthread_mutex_unlock(&world.world_mutex);
-            sem_post(&world.done_sem);
-            continue;
-        }
-
-        g->target_id = best_id;
-        Tank *target = &world.tanks[best_id - 1];
-        g->last_seen_x = target->x;
-        g->last_seen_y = target->y;
-
-        // Ищем свободный слот для снаряда
-        int slot = -1;
-        for (int k = 0; k < MAX_SHELLS; k++) {
-            if (!world.shells[k].active) {
-                slot = k;
-                break;
-            }
-        }
-
-        if (slot >= 0) {
-            Shell *s = &world.shells[slot];
-            s->active = 1;
-            s->gun_id = g->id;
-            s->target_x = target->x;
-            s->target_y = target->y;
-            s->impact_tick = world.tick + g->flight_ticks;
-            s->dmg_direct = g->dmg_direct;
-            s->dmg_splash = g->dmg_splash;
-            g->ammo--;
-            g->ready_tick = world.tick + 3;
-            world.stats.shots_fired++;
-            add_event(&world, "Орудие %d: ВЫСТРЕЛ по (%d,%d), разрыв на такте %d, снарядов осталось %d", g->id,
-                      s->target_x, s->target_y, s->impact_tick, g->ammo);
-        }
-
-        pthread_mutex_unlock(&world.world_mutex);
-        sem_post(&world.done_sem);
+    if (!t->alive) {
+        return; // Уничтоженный танк больше не перемещается
     }
 
-    return NULL;
+    if (rng_range(rng, 100) < 20) {
+        int dir = rng_range(rng, 4);
+        t->dx = dx4[dir];
+        t->dy = dy4[dir];
+    }
+    int nx = t->x + t->dx;
+    int ny = t->y + t->dy;
+
+    if (cell_free(w, idx, nx, ny)) {
+        add_event(w, "Танк %d: (%d,%d) -> (%d,%d)", t->id, t->x, t->y, nx, ny);
+        t->x = nx;
+        t->y = ny;
+        t->moves++;
+        w->stats.tank_moves++;
+    } else {
+        int dir = rng_range(rng, 4);
+        t->dx = dx4[dir];
+        t->dy = dy4[dir];
+        add_event(w, "Танк %d: упёрся в границу/препятствие, меняет курс", t->id);
+    }
+}
+
+// Одно действие одного орудия за такт: наблюдение, выбор точки
+// прицеливания, выстрел. Мьютекс, как и у танка, берёт вызывающий
+void gun_step(World *w, int idx, int slot) {
+    Gun *g = &w->guns[idx];
+    unsigned *rng = &w->rng_state[slot];
+
+    if (g->ammo <= 0) {
+        return;
+    }
+
+    // Ищем ближайшего живого танка в пределах дальности наблюдения
+    int best_idx = -1, best_dist = 999999;
+    for (int j = 0; j < w->n_tanks; j++) {
+        Tank *t = &w->tanks[j];
+        if (!t->alive) {
+            continue;
+        }
+        int dx = t->x - g->x, dy = t->y - g->y;
+        int dist = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+        if (dist < best_dist && dist <= g->obs_range) {
+            best_dist = dist;
+            best_idx = j; // Индекс в массиве, а не id: id начинается с единицы
+        }
+    }
+
+    if (best_idx < 0) {
+        if (g->target_id != -1) {
+            add_event(w, "Орудие %d: цель потеряна", g->id);
+        }
+        g->target_id = -1;
+        return;
+    }
+
+    // Наблюдение цели происходит и во время перезарядки
+    Tank *target = &w->tanks[best_idx];
+    g->target_id = target->id;
+    g->last_seen_x = target->x;
+    g->last_seen_y = target->y;
+    w->stats.observations++;
+    add_event(w, "Орудие %d: наблюдает танк %d в (%d,%d), дальность %d", g->id, target->id, target->x, target->y,
+              best_dist);
+
+    if (w->tick < g->ready_tick) {
+        add_event(w, "Орудие %d: перезарядка, готово к такту %d", g->id, g->ready_tick);
+        return;
+    }
+
+    // Выбор точки прицеливания: по условию задачи стреляем не обязательно
+    // в клетку танка, а туда, где он окажется к моменту разрыва
+    int ax = g->last_seen_x;
+    int ay = g->last_seen_y;
+    if (g->aim == AIM_PREDICT) {
+        ax += target->dx * g->flight_ticks;
+        ay += target->dy * g->flight_ticks;
+    }
+    // Точность: случайный разброс вокруг расчётной точки
+    if (g->spread > 0) {
+        ax += rng_range(rng, 2 * g->spread + 1) - g->spread;
+        ay += rng_range(rng, 2 * g->spread + 1) - g->spread;
+    }
+    // Точка прицеливания не выходит за поле
+    ax = ax < 0 ? 0 : (ax >= FIELD_W ? FIELD_W - 1 : ax);
+    ay = ay < 0 ? 0 : (ay >= FIELD_H ? FIELD_H - 1 : ay);
+
+    // Ищем свободный слот для снаряда
+    int sh = -1;
+    for (int k = 0; k < MAX_SHELLS; k++) {
+        if (!w->shells[k].active) {
+            sh = k;
+            break;
+        }
+    }
+    if (sh < 0) {
+        add_event(w, "Орудие %d: все снаряды в полёте, выстрел отложен", g->id);
+        return;
+    }
+
+    Shell *s = &w->shells[sh];
+    s->active = 1;
+    s->gun_id = g->id;
+    s->target_x = ax;
+    s->target_y = ay;
+    s->impact_tick = w->tick + g->flight_ticks;
+    s->dmg_direct = g->dmg_direct;
+    s->dmg_splash = g->dmg_splash;
+    s->blast_radius = g->blast_radius;
+    s->aimed_at_id = target->id;
+    g->ammo--; // Один выстрел расходует ровно один снаряд
+    g->ready_tick = w->tick + g->reload_ticks;
+    w->stats.shots_fired++;
+    add_event(w, "Орудие %d: ВЫСТРЕЛ по (%d,%d) [%s], разрыв на такте %d, снарядов осталось %d", g->id, ax, ay,
+              g->aim == AIM_PREDICT ? "упреждение" : "по последней позиции", s->impact_tick, g->ammo);
 }
 
 // Обновление снарядов
@@ -254,13 +310,18 @@ void update_shells(World *w) {
                 outcome = 2;
                 add_event(w, "Разрыв (%d,%d): ПРЯМОЕ ПОПАДАНИЕ в танк %d, урон %d, прочность %d/%d", s->target_x,
                           s->target_y, t->id, s->dmg_direct, t->hp > 0 ? t->hp : 0, t->hp_max);
-            } else if (dist == 1) {
-                t->hp -= s->dmg_splash;
+            } else if (dist <= s->blast_radius) {
+                // Урон близкого разрыва убывает с расстоянием от эпицентра
+                int dmg = s->dmg_splash - (dist - 1);
+                if (dmg < 1) {
+                    dmg = 1;
+                }
+                t->hp -= dmg;
                 if (outcome < 1) {
                     outcome = 1;
                 }
-                add_event(w, "Разрыв (%d,%d): близкий разрыв у танка %d, урон %d, прочность %d/%d", s->target_x,
-                          s->target_y, t->id, s->dmg_splash, t->hp > 0 ? t->hp : 0, t->hp_max);
+                add_event(w, "Разрыв (%d,%d): близкий разрыв у танка %d (%d кл.), урон %d, прочность %d/%d",
+                          s->target_x, s->target_y, t->id, dist, dmg, t->hp > 0 ? t->hp : 0, t->hp_max);
             }
 
             if (t->hp <= 0) {
@@ -278,13 +339,30 @@ void update_shells(World *w) {
             w->stats.near_hits++;
         } else {
             w->stats.misses++;
-            add_event(w, "Разрыв (%d,%d): ПРОМАХ, танков рядом нет", s->target_x, s->target_y);
+            // Показываем, где была цель в момент разрыва: снаряд поражает
+            // клетку, а не идентификатор цели
+            int tx = -1, ty = -1;
+            for (int j = 0; j < w->n_tanks; j++) {
+                if (w->tanks[j].id == s->aimed_at_id) {
+                    tx = w->tanks[j].x;
+                    ty = w->tanks[j].y;
+                }
+            }
+            if (tx >= 0) {
+                add_event(w, "Разрыв (%d,%d): ПРОМАХ, танк %d в момент разрыва в (%d,%d)", s->target_x, s->target_y,
+                          s->aimed_at_id, tx, ty);
+            } else {
+                add_event(w, "Разрыв (%d,%d): ПРОМАХ, танков рядом нет", s->target_x, s->target_y);
+            }
         }
     }
 }
 
 // Отрисовка поля
 void draw_field(const World *w) {
+    if (w->cfg.quiet) {
+        return; // Тестовый режим: кадры не рисуем
+    }
     my_print("\033[H\033[2J"); // очистка экрана
     my_print("=== Огонь по движущимся танкам | такт %d", w->tick);
     if (w->cfg.max_ticks > 0) {
@@ -312,6 +390,13 @@ void draw_field(const World *w) {
                     drawn = 1;
                 }
             }
+            // Клетки, в которые уже летят снаряды
+            for (int i = 0; i < MAX_SHELLS && !drawn; i++) {
+                if (w->shells[i].active && w->shells[i].target_x == x && w->shells[i].target_y == y) {
+                    my_print("*");
+                    drawn = 1;
+                }
+            }
             if (!drawn) {
                 if (w->field[y][x] == CELL_OBSTACLE) {
                     my_print("#");
@@ -324,7 +409,7 @@ void draw_field(const World *w) {
         }
         my_print("\n");
     }
-    my_print("Легенда: # препятствие, G орудие, цифра - танк, X - подбитый танк\n");
+    my_print("Легенда: # препятствие, G орудие, цифра - танк, X - подбитый, * - точка прицеливания\n");
 
     my_print("----------------------------------------\n");
     my_print("Орудия:\n");
@@ -388,5 +473,86 @@ void print_stats(const World *w) {
     my_print("Прямых попаданий: %d\n", w->stats.direct_hits);
     my_print("Близких разрывов: %d\n", w->stats.near_hits);
     my_print("Промахов: %d\n", w->stats.misses);
-    my_print("Уничтожено танков: %d\n", w->stats.tanks_destroyed);
+    my_print("Уничтожено танков: %d из %d\n", w->stats.tanks_destroyed, w->n_tanks);
+    my_print("Перемещений танков: %d\n", w->stats.tank_moves);
+    my_print("Фактов наблюдения цели: %d\n", w->stats.observations);
+    if (w->stats.shots_fired > 0) {
+        my_print("Доля прямых попаданий: %d%%\n", w->stats.direct_hits * 100 / w->stats.shots_fired);
+    }
+}
+
+// Проверка условий естественного завершения
+int check_natural_end(World *w) {
+    int alive = 0;
+    for (int i = 0; i < w->n_tanks; i++) {
+        if (w->tanks[i].alive) {
+            alive++;
+        }
+    }
+    if (alive == 0) {
+        w->end_reason = END_ALL_DESTROYED;
+        return 1;
+    }
+
+    int total_ammo = 0;
+    for (int i = 0; i < w->n_guns; i++) {
+        total_ammo += w->guns[i].ammo;
+    }
+    // Ждём разрывов: пока снаряд летит, танк ещё может быть уничтожен
+    if (total_ammo == 0 && !shells_in_flight(w)) {
+        w->end_reason = END_NO_AMMO;
+        return 1;
+    }
+
+    // max_ticks == 0 => режим без ограничения, выход только по сигналу
+    if (w->cfg.max_ticks > 0 && w->tick >= w->cfg.max_ticks) {
+        w->end_reason = END_TICK_LIMIT;
+        return 1;
+    }
+    return 0;
+}
+
+const char *end_reason_text(int reason) {
+    switch (reason) {
+    case END_ALL_DESTROYED:
+        return "все танки уничтожены";
+    case END_NO_AMMO:
+        return "исчерпаны боеприпасы";
+    case END_TICK_LIMIT:
+        return "достигнут предел тактов";
+    case END_INTERRUPTED:
+        return "прервано пользователем (сигнал)";
+    default:
+        return "не определена";
+    }
+}
+
+// Журнал результатов. Пишется через open()/write() по дескриптору, без stdio
+void write_log(const World *w, const char *mode) {
+    int fd = open(w->cfg.log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        my_print("Не открывается журнал '%s'\n", w->cfg.log_path);
+        return;
+    }
+    char buf[1024];
+    int n = snprintf(buf, sizeof(buf),
+                     "=== ОТЧЕТ О СИМУЛЯЦИИ ===\n"
+                     "Режим взаимодействия: %s\n"
+                     "Зерно ГСЧ: %u\n"
+                     "Танков %d, орудий %d, препятствий %d, прочность %d, снарядов %d\n"
+                     "Причина завершения: %s\n"
+                     "Тактов: %d\n"
+                     "Выстрелов: %d\n"
+                     "Прямых попаданий: %d\n"
+                     "Близких разрывов: %d\n"
+                     "Промахов: %d\n"
+                     "Уничтожено танков: %d из %d\n\n",
+                     mode, w->cfg.seed, w->n_tanks, w->n_guns, w->cfg.num_obstacles, w->cfg.tank_hp, w->cfg.gun_ammo,
+                     end_reason_text(w->end_reason), w->tick, w->stats.shots_fired, w->stats.direct_hits,
+                     w->stats.near_hits, w->stats.misses, w->stats.tanks_destroyed, w->n_tanks);
+    if (n > 0) {
+        write(fd, buf, (size_t) n < sizeof(buf) ? (size_t) n : sizeof(buf) - 1);
+    }
+    close(fd);
+    my_print("\n[Журнал дописан в %s]\n", w->cfg.log_path);
 }
