@@ -14,7 +14,7 @@ static int move_ok(const World *w, const Tank *old_t, const Tank *new_t) {
     if (dx < -1 || dx > 1 || dy < -1 || dy > 1 || (dx && dy)) {
         return 0; // Не более одной клетки и только по вертикали/горизонтали
     }
-    if (new_t->x < 0 || new_t->x >= FIELD_W || new_t->y < 0 || new_t->y >= FIELD_H) {
+    if (new_t->x < 0 || new_t->x >= w->cfg.field_w || new_t->y < 0 || new_t->y >= w->cfg.field_h) {
         return 0; // Инвариант: не выходит за границы
     }
 

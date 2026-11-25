@@ -1,4 +1,5 @@
-tankfire
+tankfire*
 *.log
 *.zip
 *.tar.gz
+~$*.docx

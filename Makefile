@@ -5,12 +5,16 @@ LDFLAGS = -lrt -pthread
 
 COMMON = src/sim.c src/cli.c src/ipc.c
 HDR    = src/sim.h
+NET_COMMON = $(COMMON) src/net.c
+NET_HDR    = $(HDR) src/net.h
 
 # Вариант 1 -- fork + именованные семафоры + разделяемая память
 # Вариант 2 -- fork + неименованные семафоры в разделяемой памяти
 # Вариант 3 -- независимые программы, именованные семафоры + разделяемая память
 # Вариант 4 -- независимые программы, именованные семафоры + очереди сообщений
-all: tankfire tankfire_unnamed tankfire_coord tankfire_worker tankfire_mq_coord tankfire_mq_worker
+# ДЗ4 -- TCP-сервер, сетевые участники и наблюдатели
+all: tankfire tankfire_unnamed tankfire_coord tankfire_worker tankfire_mq_coord tankfire_mq_worker \
+	 tankfire_tcp_server tankfire_tcp_worker tankfire_tcp_observer
 
 tankfire: src/main.c $(COMMON) $(HDR)
 	$(CC) $(CFLAGS) -o $@ src/main.c $(COMMON) $(LDFLAGS)
@@ -30,9 +34,21 @@ tankfire_mq_coord: src/mq_coord.c $(COMMON) $(HDR)
 tankfire_mq_worker: src/mq_worker.c $(COMMON) $(HDR)
 	$(CC) $(CFLAGS) -o $@ src/mq_worker.c $(COMMON) $(LDFLAGS)
 
+tankfire_tcp_server: src/tcp_server.c $(NET_COMMON) $(NET_HDR)
+	$(CC) $(CFLAGS) -o $@ src/tcp_server.c $(NET_COMMON) $(LDFLAGS)
+
+tankfire_tcp_worker: src/tcp_worker.c $(NET_COMMON) $(NET_HDR)
+	$(CC) $(CFLAGS) -o $@ src/tcp_worker.c $(NET_COMMON) $(LDFLAGS)
+
+tankfire_tcp_observer: src/tcp_observer.c $(NET_COMMON) $(NET_HDR)
+	$(CC) $(CFLAGS) -o $@ src/tcp_observer.c $(NET_COMMON) $(LDFLAGS)
+
 # Прогон тестовых наборов по всем вариантам
 test: all
 	./scripts/run_tests.sh
+
+test-tcp: all
+	./scripts/run_tcp_tests.sh
 
 # Удаление объектов IPC, оставшихся после kill -9
 ipc-clean:
@@ -42,6 +58,7 @@ ipc-clean:
 clean: ipc-clean
 	rm -rf tests/out
 	rm -f tankfire tankfire_unnamed tankfire_coord tankfire_worker \
-	      tankfire_mq_coord tankfire_mq_worker tankfire.log
+	      tankfire_mq_coord tankfire_mq_worker tankfire_tcp_server \
+	      tankfire_tcp_worker tankfire_tcp_observer tankfire.log
 
-.PHONY: all clean ipc-clean test
+.PHONY: all clean ipc-clean test test-tcp

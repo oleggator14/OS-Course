@@ -11,6 +11,8 @@
 // Значения по умолчанию: та же конфигурация, что была зашита в ДЗ2
 void config_defaults(Config *c) {
     memset(c, 0, sizeof(*c));
+    c->field_w = FIELD_W;
+    c->field_h = FIELD_H;
     c->n_tanks = 3;
     c->n_guns = 1;
     c->max_ticks = 30;
@@ -26,6 +28,7 @@ void config_defaults(Config *c) {
     c->dmg_direct = 2;
     c->dmg_splash = 1;
     c->aim = AIM_PREDICT;
+    c->move = MOVE_STRAIGHT;
     c->seed = 0; // 0 => взять время при проверке параметров
     snprintf(c->log_path, sizeof(c->log_path), "tankfire.log");
 }
@@ -33,7 +36,11 @@ void config_defaults(Config *c) {
 // Одна функция обслуживает и опции командной строки, и строки файла,
 // поэтому имена параметров не разъедутся между ними
 static int config_set(Config *c, const char *key, const char *val) {
-    if (!strcmp(key, "tanks")) {
+    if (!strcmp(key, "width")) {
+        c->field_w = atoi(val);
+    } else if (!strcmp(key, "height")) {
+        c->field_h = atoi(val);
+    } else if (!strcmp(key, "tanks")) {
         c->n_tanks = atoi(val);
     } else if (!strcmp(key, "guns")) {
         c->n_guns = atoi(val);
@@ -62,7 +69,15 @@ static int config_set(Config *c, const char *key, const char *val) {
     } else if (!strcmp(key, "splash")) {
         c->dmg_splash = atoi(val);
     } else if (!strcmp(key, "aim")) {
+        if (strcmp(val, "last") && strcmp(val, "predict")) {
+            return -1;
+        }
         c->aim = !strcmp(val, "last") ? AIM_LAST_SEEN : AIM_PREDICT;
+    } else if (!strcmp(key, "move")) {
+        if (strcmp(val, "straight") && strcmp(val, "random")) {
+            return -1;
+        }
+        c->move = !strcmp(val, "random") ? MOVE_RANDOM : MOVE_STRAIGHT;
     } else if (!strcmp(key, "strict")) {
         c->strict = atoi(val);
     } else if (!strcmp(key, "seed")) {
@@ -125,6 +140,8 @@ int config_load_file(Config *c, const char *path) {
 void print_usage(const char *prog) {
     my_print("Использование: %s [опции]\n", prog);
     my_print("  --config FILE  параметры из файла (ключ = значение)\n");
+    my_print("  --width N      ширина поля (5..%d)\n", FIELD_W);
+    my_print("  --height N     высота поля (5..%d)\n", FIELD_H);
     my_print("  --tanks N      число танков (1..%d)\n", MAX_TANKS);
     my_print("  --guns N       число орудий (1..%d)\n", MAX_GUNS);
     my_print("  --tank X,Y     начальная позиция танка (можно повторять)\n");
@@ -140,6 +157,7 @@ void print_usage(const char *prog) {
     my_print("  --dmg N        урон прямого попадания\n");
     my_print("  --splash N     урон близкого разрыва\n");
     my_print("  --aim S        наведение: predict (упреждение) или last\n");
+    my_print("  --move S       движение: straight или random\n");
     my_print("  --strict       строгий порядок хода: воспроизводимый прогон\n");
     my_print("  --ticks N      предел тактов (0 = без ограничения)\n");
     my_print("  --delay MS     задержка отображения\n");
@@ -147,15 +165,21 @@ void print_usage(const char *prog) {
     my_print("  --log FILE     файл журнала\n");
     my_print("  --quiet        не перерисовывать кадр\n");
     my_print("  --help         эта справка\n");
-    my_print("Поле %dx%d, координаты X,Y от левого верхнего угла\n", FIELD_W, FIELD_H);
+    my_print("Координаты X,Y отсчитываются от левого верхнего угла\n");
 }
 
 // Лежит ли клетка на поле
-static int on_field(int x, int y) { return x >= 0 && x < FIELD_W && y >= 0 && y < FIELD_H; }
+static int on_field(const Config *c, int x, int y) {
+    return x >= 0 && x < c->field_w && y >= 0 && y < c->field_h;
+}
 
 // Лучше отказаться на старте, чем писать мусор в разделяемую память:
 // позиция вне поля -- это выход за границы массива field у всех участников
 static int config_check(Config *c) {
+    if (c->field_w < 5 || c->field_w > FIELD_W || c->field_h < 5 || c->field_h > FIELD_H) {
+        my_print("Размер поля должен быть от 5x5 до %dx%d\n", FIELD_W, FIELD_H);
+        return -1;
+    }
     if (c->n_tanks < 1 || c->n_tanks > MAX_TANKS || c->n_guns < 1 || c->n_guns > MAX_GUNS) {
         my_print("Танков должно быть 1..%d, орудий 1..%d\n", MAX_TANKS, MAX_GUNS);
         return -1;
@@ -169,8 +193,8 @@ static int config_check(Config *c) {
         my_print("Недопустимые числовые параметры\n");
         return -1;
     }
-    if (c->num_obstacles < 0 || c->num_obstacles > FIELD_W * FIELD_H / 3) {
-        my_print("Препятствий должно быть 0..%d\n", FIELD_W * FIELD_H / 3);
+    if (c->num_obstacles < 0 || c->num_obstacles > c->field_w * c->field_h / 3) {
+        my_print("Препятствий должно быть 0..%d\n", c->field_w * c->field_h / 3);
         return -1;
     }
     if (c->n_tank_pos > c->n_tanks || c->n_gun_pos > c->n_guns) {
@@ -178,13 +202,13 @@ static int config_check(Config *c) {
         return -1;
     }
     for (int i = 0; i < c->n_tank_pos; i++) {
-        if (!on_field(c->tank_x[i], c->tank_y[i])) {
+        if (!on_field(c, c->tank_x[i], c->tank_y[i])) {
             my_print("Позиция танка %d,%d вне поля\n", c->tank_x[i], c->tank_y[i]);
             return -1;
         }
     }
     for (int i = 0; i < c->n_gun_pos; i++) {
-        if (!on_field(c->gun_x[i], c->gun_y[i])) {
+        if (!on_field(c, c->gun_x[i], c->gun_y[i])) {
             my_print("Позиция орудия %d,%d вне поля\n", c->gun_x[i], c->gun_y[i]);
             return -1;
         }
@@ -234,12 +258,13 @@ int config_parse_args(Config *c, int argc, char **argv) {
 }
 
 void config_print(const Config *c) {
-    my_print("Параметры: поле %dx%d, танков %d, орудий %d, препятствий %d\n", FIELD_W, FIELD_H, c->n_tanks, c->n_guns,
-             c->num_obstacles);
+    my_print("Параметры: поле %dx%d, танков %d, орудий %d, препятствий %d\n", c->field_w, c->field_h, c->n_tanks,
+             c->n_guns, c->num_obstacles);
     my_print("           прочность %d, снарядов %d, наблюдение %d, полёт %d, перезарядка %d\n", c->tank_hp, c->gun_ammo,
              c->obs_range, c->flight_ticks, c->reload_ticks);
-    my_print("           разброс %d, радиус %d, урон %d/%d, наведение %s\n", c->spread, c->blast_radius, c->dmg_direct,
-             c->dmg_splash, c->aim == AIM_PREDICT ? "predict" : "last");
+    my_print("           разброс %d, радиус %d, урон %d/%d, наведение %s, движение %s\n", c->spread,
+             c->blast_radius, c->dmg_direct, c->dmg_splash, c->aim == AIM_PREDICT ? "predict" : "last",
+             c->move == MOVE_RANDOM ? "random" : "straight");
     my_print("           тактов %d, задержка %d мс, seed %u, порядок хода %s\n", c->max_ticks, c->tick_delay_ms,
              c->seed, c->strict ? "строгий" : "асинхронный");
 }

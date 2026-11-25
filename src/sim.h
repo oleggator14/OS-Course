@@ -14,8 +14,8 @@
 #define MAX_TANKS 5
 #define MAX_GUNS 2
 #define MAX_SHELLS 20
-#define MAX_EVENTS 20
-#define EVENT_LEN 128
+#define MAX_EVENTS 128
+#define EVENT_LEN 192
 
 // Максимальное число рабочих процессов (танки + орудия)
 #define MAX_WORKERS (MAX_TANKS + MAX_GUNS)
@@ -41,8 +41,10 @@ typedef enum {
     AIM_PREDICT // Экстраполируем ход цели на время полёта снаряда
 } AimStrategy;
 
+typedef enum { MOVE_STRAIGHT = 0, MOVE_RANDOM } MoveStrategy;
+
 // Роль рабочего процесса
-typedef enum { ROLE_TANK = 0, ROLE_GUN } Role;
+typedef enum { ROLE_TANK = 0, ROLE_GUN, ROLE_OBSERVER } Role;
 
 // Структура танка
 typedef struct {
@@ -88,6 +90,7 @@ typedef struct {
 
 // Конфигурация
 typedef struct {
+    int field_w, field_h; // Фактический размер внутри максимального массива
     int n_tanks; // Число танков (оно же число процессов-танков)
     int n_guns; // Число орудий
     int tank_x[MAX_TANKS], tank_y[MAX_TANKS]; // Заданные начальные позиции танков
@@ -107,6 +110,7 @@ typedef struct {
     int dmg_direct; // Урон прямого попадания
     int dmg_splash; // Урон близкого разрыва
     int aim; // AimStrategy
+    int move; // MoveStrategy
     int strict; // 1 = строгий порядок хода (воспроизводимый прогон)
     unsigned seed; // Зерно ГСЧ, 0 = взять время
     int quiet; // 1 = не перерисовывать кадр
@@ -114,7 +118,14 @@ typedef struct {
 } Config;
 
 // Причина завершения моделирования
-typedef enum { END_NONE = 0, END_ALL_DESTROYED, END_NO_AMMO, END_TICK_LIMIT, END_INTERRUPTED } EndReason;
+typedef enum {
+    END_NONE = 0,
+    END_ALL_DESTROYED,
+    END_NO_AMMO,
+    END_TICK_LIMIT,
+    END_INTERRUPTED,
+    END_CONNECTION_LOST
+} EndReason;
 
 // Статистика
 typedef struct {
@@ -182,6 +193,19 @@ typedef struct {
     int n_events;
     char events[4][EVENT_LEN];
 } Msg;
+
+typedef struct {
+    Config cfg;
+    int tick, end_reason;
+    CellType field[FIELD_H][FIELD_W];
+    Tank tanks[MAX_TANKS];
+    Gun guns[MAX_GUNS];
+    Shell shells[MAX_SHELLS];
+    int n_tanks, n_guns;
+    Stats stats;
+    int n_events;
+    char events[MAX_EVENTS][EVENT_LEN];
+} Frame;
 
 // Набор синхропримитивов. У каждого процесса свой экземпляр.
 typedef struct {

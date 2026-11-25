@@ -26,8 +26,8 @@ void generate_obstacles(World *w) {
     int placed = 0, guard = 0;
     unsigned *rng = &w->rng_state[MAX_WORKERS]; // генератор координатора
     while (placed < w->cfg.num_obstacles && guard < 1000) {
-        int x = rng_range(rng, FIELD_W);
-        int y = rng_range(rng, FIELD_H);
+        int x = rng_range(rng, w->cfg.field_w);
+        int y = rng_range(rng, w->cfg.field_h);
         guard++;
         // Нельзя занимать стартовые клетки танков и орудий
         int busy = 0;
@@ -75,8 +75,13 @@ void world_init(World *w, const Config *cfg) {
             w->tanks[i].x = cfg->tank_x[i];
             w->tanks[i].y = cfg->tank_y[i];
         } else {
-            w->tanks[i].x = (3 + i * 5) % FIELD_W;
-            w->tanks[i].y = 1 + (i % 3);
+            if (cfg->field_w == FIELD_W && cfg->field_h == FIELD_H) {
+                w->tanks[i].x = (3 + i * 5) % FIELD_W;
+                w->tanks[i].y = 1 + (i % 3);
+            } else {
+                w->tanks[i].x = 1 + i % (cfg->field_w - 2);
+                w->tanks[i].y = 1 + i / (cfg->field_w - 2);
+            }
         }
         w->tanks[i].hp = cfg->tank_hp;
         w->tanks[i].hp_max = cfg->tank_hp;
@@ -93,8 +98,8 @@ void world_init(World *w, const Config *cfg) {
             g->x = cfg->gun_x[i];
             g->y = cfg->gun_y[i];
         } else {
-            g->x = (i == 0) ? 1 : FIELD_W - 2;
-            g->y = FIELD_H - 2;
+            g->x = (i == 0) ? 1 : cfg->field_w - 2;
+            g->y = cfg->field_h - 2;
         }
         g->ammo = cfg->gun_ammo;
         g->obs_range = cfg->obs_range;
@@ -142,7 +147,7 @@ int rng_range(unsigned *state, int n) {
 // Свободна ли клетка для танка: границы, препятствия, обломки,
 // другие живые танки и орудия
 static int cell_free(const World *w, int self, int x, int y) {
-    if (x < 0 || x >= FIELD_W || y < 0 || y >= FIELD_H) {
+    if (x < 0 || x >= w->cfg.field_w || y < 0 || y >= w->cfg.field_h) {
         return 0;
     }
     if (w->field[y][x] != CELL_EMPTY) {
@@ -172,7 +177,7 @@ void tank_step(World *w, int idx, int slot) {
         return; // Уничтоженный танк больше не перемещается
     }
 
-    if (rng_range(rng, 100) < 20) {
+    if (w->cfg.move == MOVE_RANDOM || rng_range(rng, 100) < 20) {
         int dir = rng_range(rng, 4);
         t->dx = dx4[dir];
         t->dy = dy4[dir];
@@ -255,8 +260,8 @@ void gun_step(World *w, int idx, int slot) {
         ay += rng_range(rng, 2 * g->spread + 1) - g->spread;
     }
     // Точка прицеливания не выходит за поле
-    ax = ax < 0 ? 0 : (ax >= FIELD_W ? FIELD_W - 1 : ax);
-    ay = ay < 0 ? 0 : (ay >= FIELD_H ? FIELD_H - 1 : ay);
+    ax = ax < 0 ? 0 : (ax >= w->cfg.field_w ? w->cfg.field_w - 1 : ax);
+    ay = ay < 0 ? 0 : (ay >= w->cfg.field_h ? w->cfg.field_h - 1 : ay);
 
     // Ищем свободный слот для снаряда
     int sh = -1;
@@ -308,8 +313,9 @@ void update_shells(World *w) {
             if (dist == 0) {
                 t->hp -= s->dmg_direct;
                 outcome = 2;
-                add_event(w, "Разрыв (%d,%d): ПРЯМОЕ ПОПАДАНИЕ в танк %d, урон %d, прочность %d/%d", s->target_x,
-                          s->target_y, t->id, s->dmg_direct, t->hp > 0 ? t->hp : 0, t->hp_max);
+                add_event(w, "Разрыв (%d,%d): ПРЯМОЕ ПОПАДАНИЕ в танк %d в (%d,%d), урон %d, прочность %d/%d",
+                          s->target_x, s->target_y, t->id, t->x, t->y, s->dmg_direct, t->hp > 0 ? t->hp : 0,
+                          t->hp_max);
             } else if (dist <= s->blast_radius) {
                 // Урон близкого разрыва убывает с расстоянием от эпицентра
                 int dmg = s->dmg_splash - (dist - 1);
@@ -320,8 +326,10 @@ void update_shells(World *w) {
                 if (outcome < 1) {
                     outcome = 1;
                 }
-                add_event(w, "Разрыв (%d,%d): близкий разрыв у танка %d (%d кл.), урон %d, прочность %d/%d",
-                          s->target_x, s->target_y, t->id, dist, dmg, t->hp > 0 ? t->hp : 0, t->hp_max);
+                add_event(w,
+                          "Разрыв (%d,%d): близкий разрыв у танка %d в (%d,%d), расстояние %d, урон %d, прочность %d/%d",
+                          s->target_x, s->target_y, t->id, t->x, t->y, dist, dmg, t->hp > 0 ? t->hp : 0,
+                          t->hp_max);
             }
 
             if (t->hp <= 0) {
@@ -369,14 +377,14 @@ void draw_field(const World *w) {
         my_print(" / %d", w->cfg.max_ticks);
     }
     my_print(" ===\n\n  ");
-    for (int x = 0; x < FIELD_W; x++) {
+    for (int x = 0; x < w->cfg.field_w; x++) {
         my_print("%d", x % 10);
     }
     my_print("\n");
 
-    for (int y = 0; y < FIELD_H; y++) {
+    for (int y = 0; y < w->cfg.field_h; y++) {
         my_print("%2d", y);
-        for (int x = 0; x < FIELD_W; x++) {
+        for (int x = 0; x < w->cfg.field_w; x++) {
             int drawn = 0;
             for (int i = 0; i < w->n_tanks && !drawn; i++) {
                 if (w->tanks[i].alive && w->tanks[i].x == x && w->tanks[i].y == y) {
@@ -430,8 +438,8 @@ void draw_field(const World *w) {
 
     my_print("Препятствия: ");
     int cnt = 0;
-    for (int y = 0; y < FIELD_H; y++) {
-        for (int x = 0; x < FIELD_W; x++) {
+    for (int y = 0; y < w->cfg.field_h; y++) {
+        for (int x = 0; x < w->cfg.field_w; x++) {
             if (w->field[y][x] == CELL_OBSTACLE) {
                 my_print("(%d,%d) ", x, y);
                 if (++cnt % 6 == 0) {
@@ -522,6 +530,8 @@ const char *end_reason_text(int reason) {
         return "достигнут предел тактов";
     case END_INTERRUPTED:
         return "прервано пользователем (сигнал)";
+    case END_CONNECTION_LOST:
+        return "потеряно соединение с участником";
     default:
         return "не определена";
     }
