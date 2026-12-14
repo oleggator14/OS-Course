@@ -2,6 +2,7 @@
 #define NET_H
 
 #include <stdint.h>
+#include <netinet/in.h>
 
 #define NET_MAX_PAYLOAD 65536
 
@@ -17,6 +18,7 @@ typedef enum {
 
 int net_open_listener(const char *ip, const char *port);
 int net_open_connection(const char *ip, const char *port);
+int net_make_address(const char *ip, const char *port, struct sockaddr_in *addr);
 
 // Приём: 1 сообщение, 0 закрытие соединения, -1 ошибка
 int net_send_msg(int fd, uint32_t type, const void *payload, uint32_t size);

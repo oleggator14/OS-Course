@@ -16,7 +16,7 @@
 #endif
 
 // Заполняет адрес сокета и одновременно проверяет параметры запуска
-static int make_address(const char *ip, const char *port, struct sockaddr_in *addr) {
+int net_make_address(const char *ip, const char *port, struct sockaddr_in *addr) {
     char *end = NULL;
     errno = 0;
     long value = strtol(port, &end, 10);
@@ -37,7 +37,7 @@ static int make_address(const char *ip, const char *port, struct sockaddr_in *ad
 
 int net_open_listener(const char *ip, const char *port) {
     struct sockaddr_in addr;
-    if (make_address(ip, port, &addr) != 0) {
+    if (net_make_address(ip, port, &addr) != 0) {
         return -1;
     }
 
@@ -68,7 +68,7 @@ int net_open_listener(const char *ip, const char *port) {
 
 int net_open_connection(const char *ip, const char *port) {
     struct sockaddr_in addr;
-    if (make_address(ip, port, &addr) != 0) {
+    if (net_make_address(ip, port, &addr) != 0) {
         return -1;
     }
 

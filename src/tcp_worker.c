@@ -2,7 +2,6 @@
 #include <errno.h>
 #include <poll.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include "sim.h"
@@ -53,7 +52,6 @@ int main(int argc, char **argv) {
              argv[2], slot);
     install_signal_handlers();
 
-    static World local;
     int ticks = 0;
     while (keep_running) {
         struct pollfd pfd = {fd, POLLIN, 0};
@@ -76,46 +74,12 @@ int main(int argc, char **argv) {
             break;
         }
 
-        memset(&local, 0, sizeof(local));
-        local.cfg = m.cfg;
-        local.tick = m.tick;
-        local.n_tanks = m.n_tanks;
-        local.n_guns = m.n_guns;
-        memcpy(local.field, m.field, sizeof(local.field));
-        memcpy(local.tanks, m.tanks, sizeof(local.tanks));
-        memcpy(local.guns, m.guns, sizeof(local.guns));
-        local.rng_state[slot] = m.rng;
-
-        if (role == ROLE_TANK) {
-            tank_step(&local, idx, slot);
-        } else {
-            gun_step(&local, idx, slot);
+        Msg report;
+        network_make_report(&m, role, idx, slot, &report);
+        for (int i = 0; i < report.n_events; i++) {
+            my_print("%s\n", report.events[i]);
         }
-        for (int i = 0; i < local.n_events; i++) {
-            my_print("%s\n", local.events[i]);
-        }
-
-        memset(&m, 0, sizeof(m));
-        m.role = role;
-        m.idx = idx;
-        m.slot = slot;
-        m.tick = local.tick;
-        m.rng = local.rng_state[slot];
-        m.delta = local.stats;
-        memcpy(m.tanks, local.tanks, sizeof(m.tanks));
-        memcpy(m.guns, local.guns, sizeof(m.guns));
-        for (int i = 0; i < MAX_SHELLS; i++) {
-            if (local.shells[i].active) {
-                m.fired = 1;
-                m.shell = local.shells[i];
-                break;
-            }
-        }
-        m.n_events = local.n_events < 4 ? local.n_events : 4;
-        for (int i = 0; i < m.n_events; i++) {
-            snprintf(m.events[i], EVENT_LEN, "%s", local.events[i]);
-        }
-        if (net_send_msg(fd, NET_REPORT, &m, sizeof(m)) != 0) {
+        if (net_send_msg(fd, NET_REPORT, &report, sizeof(report)) != 0) {
             break;
         }
         ticks++;

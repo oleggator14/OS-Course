@@ -233,6 +233,14 @@ void write_log(const World *w, const char *mode);
 void tank_step(World *w, int idx, int slot);
 void gun_step(World *w, int idx, int slot);
 
+// Общий сетевой протокол расчёта такта
+void network_make_tick(const World *w, int slot, Msg *m);
+int network_report_valid(const World *w, const Msg *m, int slot);
+void network_apply_report(World *w, const Msg *m);
+void network_make_report(const Msg *tick, Role role, int idx, int slot, Msg *report);
+void network_make_frame(const World *w, Frame *frame);
+int network_show_frame(const Frame *frame);
+
 // Разделяемая память и семафоры
 World *shm_map(const char *name, int create); // create: 1 создать, 0 подключиться
 void shm_unmap(World *w);

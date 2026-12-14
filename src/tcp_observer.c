@@ -41,7 +41,6 @@ int main(int argc, char **argv) {
 
     my_print("Наблюдатель подключён к %s:%s\n", argv[1], argv[2]);
     static Frame frame;
-    static World local;
     int finished = 0;
     while (net_recv_msg(fd, &type, &frame, sizeof(frame), &size) == 1) {
         if (type == NET_STOP) {
@@ -51,24 +50,7 @@ int main(int argc, char **argv) {
             close(fd);
             return 1;
         }
-        memset(&local, 0, sizeof(local));
-        local.cfg = frame.cfg;
-        local.cfg.quiet = 0;
-        local.tick = frame.tick;
-        local.end_reason = frame.end_reason;
-        local.n_tanks = frame.n_tanks;
-        local.n_guns = frame.n_guns;
-        local.stats = frame.stats;
-        local.n_events = frame.n_events;
-        memcpy(local.field, frame.field, sizeof(local.field));
-        memcpy(local.tanks, frame.tanks, sizeof(local.tanks));
-        memcpy(local.guns, frame.guns, sizeof(local.guns));
-        memcpy(local.shells, frame.shells, sizeof(local.shells));
-        memcpy(local.events, frame.events, sizeof(local.events));
-        draw_field(&local);
-        if (local.end_reason != END_NONE) {
-            my_print("\nПричина завершения: %s\n", end_reason_text(local.end_reason));
-            print_stats(&local);
+        if (network_show_frame(&frame)) {
             finished = 1;
             break;
         }

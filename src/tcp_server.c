@@ -16,25 +16,6 @@ static void print_tcp_usage(const char *prog) {
     my_print("Пример: %s 0.0.0.0 5000 --config tests/duel.conf\n", prog);
 }
 
-// Координатор проверяет ход до изменения общего состояния
-static int move_ok(const World *w, const Tank *old_t, const Tank *new_t) {
-    int dx = new_t->x - old_t->x, dy = new_t->y - old_t->y;
-    if (dx < -1 || dx > 1 || dy < -1 || dy > 1 || (dx && dy)) {
-        return 0;
-    }
-    if (new_t->x < 0 || new_t->x >= w->cfg.field_w || new_t->y < 0 || new_t->y >= w->cfg.field_h ||
-        w->field[new_t->y][new_t->x] != CELL_EMPTY) {
-        return 0;
-    }
-    for (int i = 0; i < w->n_tanks; i++) {
-        const Tank *t = &w->tanks[i];
-        if (t->id != old_t->id && t->alive && t->x == new_t->x && t->y == new_t->y) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 static int receive_msg(int fd, uint32_t expected, Msg *m) {
     uint32_t type, size;
     int rc = net_recv_msg(fd, &type, m, sizeof(*m), &size);
@@ -42,19 +23,8 @@ static int receive_msg(int fd, uint32_t expected, Msg *m) {
 }
 
 static int send_frame(World *w, int fd) {
-    Frame frame = {0};
-    frame.cfg = w->cfg;
-    frame.tick = w->tick;
-    frame.end_reason = w->end_reason;
-    frame.n_tanks = w->n_tanks;
-    frame.n_guns = w->n_guns;
-    frame.stats = w->stats;
-    frame.n_events = w->n_events;
-    memcpy(frame.field, w->field, sizeof(frame.field));
-    memcpy(frame.tanks, w->tanks, sizeof(frame.tanks));
-    memcpy(frame.guns, w->guns, sizeof(frame.guns));
-    memcpy(frame.shells, w->shells, sizeof(frame.shells));
-    memcpy(frame.events, w->events, sizeof(frame.events));
+    Frame frame;
+    network_make_frame(w, &frame);
     return net_send_msg(fd, NET_FRAME, &frame, sizeof(frame));
 }
 
@@ -164,65 +134,14 @@ static int register_workers(World *w, int listener, int worker_fd[], int observe
 }
 
 static int send_tick(World *w, int worker_fd[]) {
-    Msg m = {0};
-    m.tick = w->tick;
-    m.cfg = w->cfg;
-    m.n_tanks = w->n_tanks;
-    m.n_guns = w->n_guns;
-    memcpy(m.field, w->field, sizeof(m.field));
-    memcpy(m.tanks, w->tanks, sizeof(m.tanks));
-    memcpy(m.guns, w->guns, sizeof(m.guns));
-
+    Msg m;
     for (int slot = 0; slot < w->n_workers; slot++) {
-        m.slot = slot;
-        m.rng = w->rng_state[slot];
+        network_make_tick(w, slot, &m);
         if (net_send_msg(worker_fd[slot], NET_TICK, &m, sizeof(m)) != 0) {
             return -1;
         }
     }
     return 0;
-}
-
-static void apply_report(World *w, const Msg *m) {
-    int accepted = 1;
-    if (m->role == ROLE_TANK) {
-        Tank *tank = &w->tanks[m->idx];
-        if (tank->alive && move_ok(w, tank, &m->tanks[m->idx])) {
-            *tank = m->tanks[m->idx];
-            w->stats.tank_moves += m->delta.tank_moves;
-        } else if (tank->alive) {
-            add_event(w, "Координатор: ход танка %d отклонён", tank->id);
-            accepted = 0;
-        }
-    } else {
-        int shell_slot = -1;
-        if (m->fired) {
-            for (int i = 0; i < MAX_SHELLS; i++) {
-                if (!w->shells[i].active) {
-                    shell_slot = i;
-                    break;
-                }
-            }
-        }
-        if (m->fired && shell_slot < 0) {
-            add_event(w, "Координатор: выстрел орудия %d отклонён, нет места для снаряда", m->idx + 1);
-            accepted = 0;
-        } else {
-            w->guns[m->idx] = m->guns[m->idx];
-            if (m->fired) {
-                w->shells[shell_slot] = m->shell;
-            }
-            w->stats.observations += m->delta.observations;
-            w->stats.shots_fired += m->delta.shots_fired;
-        }
-    }
-
-    w->rng_state[m->slot] = m->rng;
-    if (accepted) {
-        for (int i = 0; i < m->n_events && i < 4; i++) {
-            add_event(w, "%s", m->events[i]);
-        }
-    }
 }
 
 static int collect_reports(World *w, int listener, int worker_fd[], int observer_fd[]) {
@@ -259,12 +178,10 @@ static int collect_reports(World *w, int listener, int worker_fd[], int observer
             if (receive_msg(worker_fd[slot], NET_REPORT, &m) != 0) {
                 return -1;
             }
-            int role = slot < w->n_tanks ? ROLE_TANK : ROLE_GUN;
-            int idx = role == ROLE_TANK ? slot : slot - w->n_tanks;
-            if (m.slot != slot || m.role != role || m.idx != idx || m.tick != w->tick) {
+            if (!network_report_valid(w, &m, slot)) {
                 return -1;
             }
-            apply_report(w, &m);
+            network_apply_report(w, &m);
             pfd[slot].events = 0;
             left--;
         }
